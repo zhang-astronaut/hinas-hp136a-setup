@@ -122,51 +122,49 @@ docker exec "$C_PRINT" lpstat -W completed -o | head -3
 - 旧的 PCLm 表属方案（`setup_queue.sh` / `pclm_attrs.txt`）已归档为 `*.legacy.*`，**不要用于 136a**；`splix` 路线同样不要用（§4.2）。
 
 
-### Avahi 主机名/多网卡坑（2026-12-27 晚实测，手机搜不到打印机的原因）
+### Avahi 安卓搜不到 / Windows 解析失败的真正根因：AAAA（公网 IPv6）记录（2026-12-27 深夜修正）
 
-- 现象：安卓“默认打印服务”搜不到打印机；`avahi-browse -rt _ipp._tcp` 显示服务名变成 `HP Laser MFP 136a @ hi3798mv100-3`，`hostname = hi3798mv100-3.local`，解析到 **192.168.31.64（HiNAS 的 wlan0）** 或 **172.17.0.1（docker0）**，而不是 192.168.31.46（eth0）。
-- 原因：HiNAS 上 avahi 发生 host name conflict（journal 有 `Host name conflict, retrying with hi3798mv100-2/-3`），自动改名；且默认多网卡（eth0/wlan0/docker0）会把所有地址都写进 A/AAAA，客户端可能拿到不可达地址（wlan0 的 31.64 在路由器侧不一定可达/安卓解析异常）。
-- 修复（`/etc/avahi/avahi-daemon.conf`，改完 `systemctl restart avahi-daemon`）：
-  ```ini
-  [server]
-  host-name=hinas-cups
-  allow-interfaces=eth0,wlan0
-  use-ipv4=yes
-  use-ipv6=no
-  ```
-  - **必须把 wlan0 也算上**（若 HiNAS 同时连了有线 + Wi-Fi）：只留 `eth0` 时 Windows/手机（在 Wi-Fi 上）收不到 mDNS（实测路由器不转发 eth0→Wi-Fi 组播），现象是 Wi-Fi 客户端解析 `hinas-cups.local` 失败。`host-name=hinas-cups` 用唯一名字避免再次冲突即可；不要用 `deny-interfaces`/`allow-interfaces=eth0` 把 Wi-Fi 排掉。
-  - 不要加 `publish-aaaa-on-ipv4=no`：实测会让 Windows DNS Client 解析不到该名字（尽管应答里只有 IPv4 也会出问题），保留默认 AAAA 发布即可。
-  - 服务文件里的 `%h` 会自动变成新主机名（服务名显示 `... @ hinas-cups`）；`avahi-resolve -n hinas-cups.local` 应只返回 `192.168.31.46`；`avahi-browse -rt _ipp._tcp` 的 `address` 应为 `192.168.31.46`。
-  - **只 allow eth0 后，scanservjs 容器不再经 docker0 的 mDNS 发现设备**；需清 `/var/lib/scanservjs/devices.json` 并重启容器，让它重新发现（实测重新发现为 `escl:http://192.168.31.46:60000`，`scanimage -d "escl:http://192.168.31.46:60000"` 可扫；如果不行就在容器 `/etc/sane.d/airscan.conf` 的 `[devices]` 下手写 `"HP Laser MFP 136a" = http://192.168.31.46:60000/eSCL`）。
-  - 手机端改完需关闭/重开“默认打印服务”或重启手机以清 mDNS 缓存；Windows 侧 `Clear-DnsClientCache` 后 `Resolve-DnsName hinas-cups.local` 应返回 192.168.31.46（另有 eth0 的 IPv6 AAAA，不影响）。
-- 备份：原配置在 `/etc/avahi/avahi-daemon.conf.bak`。
+> **本节修正了上一版错误的建议**（上一版说“只 allow eth0”“不要加 publish-aaaa-on-ipv4”，已被后续实验证明是误判；Windows 当时解析失败有一部分是 Windows 自身 Dnscache 状态，另一部分正是 AAAA 记录干扰）。
 
-### Windows 扫描仪失败：ipp-usb eSCL 的 Location 缺少 :60000（2026-12-27 晚修复）
+**实测现象与对照实验**：
+1. `avahi-browse` 显示服务正常，手机浏览器用 IP 打开 `:631` 也正常，但安卓默认打印服务搜不到，Windows `Resolve-DnsName hinas-cups.local` 报“DNS 名称不存在”。
+2. 用原始 mDNS 组播查询抓包（Windows 能收到来自 eth0 `192.168.31.46` 的完整应答）发现：**应答里 A 记录只有 IPv4，但同时带了 3 条公网 IPv6 AAAA（`2409:...`，eth0 的全局 IPv6 地址）**。注意配置里 `use-ipv6=no` **并不能阻止** Avahi 在 IPv4 上附带发布主机已有的 AAAA 记录。
+3. 加入 `publish-aaaa-on-ipv4=no` 并重启 Avahi 后：原始 mDNS 应答里 AAAA 消失（只剩 A `192.168.31.46`），**Windows `Resolve-DnsName hinas-cups.local` 立即恢复为 `192.168.31.46`**。这证明 AAAA 是“解析到不可达地址”的直接原因（安卓 NsdManager 也常优先拿 IPv6 去连 631，连不上就不显示）。
+4. 踩坑：Avahi **0.7 只认 `publish-aaaa-on-ipv4`，没有 `publish-aaaa-on-ipv6` 这个键**——写上后 avahi-daemon 启动直接失败（`Invalid configuration key "publish-aaaa-on-ipv6"`，exit 255），局域网 mDNS 全断！改配置后务必 `systemctl is-active avahi-daemon` 检查。
 
-- 现象：Windows 设置里出现 `HP Laser MFP 136a (USB) @ hinas-cups` 但状态“失败”；`ScannerCapabilities/ScannerStatus` 直接访问 60000 正常。
-- 原因：Windows 客户端 `POST http://host:60000/eSCL/ScanJobs` 返回 `201`，但 **`Location: http://host/eSCL/ScanJobs/NNN` 没有端口**（固件/ipp-usb 只回落到默认 80 端口），Windows 跟随该 URL 请求 80 端口的 nginx → 404。
-- 修复：在宿主 nginx 的 80 端口加一个虚拟主机把 `/eSCL/` 反代到 ipp-usb（`/etc/nginx/conf.d/hp-escl.conf`）：
-  ```nginx
-  server {
-      listen 80;
-      listen [::]:80;
-      server_name hinas-cups.local hinas-cups 192.168.31.46;
-      location /eSCL/ {
-          proxy_pass http://192.168.31.46:60000;
-          proxy_http_version 1.1;
-          proxy_set_header Host $host:60000;
-          proxy_set_header Connection "";
-          proxy_buffering off;
-          proxy_request_buffering off;
-          proxy_read_timeout 300s;
-          proxy_send_timeout 300s;
-          client_max_body_size 0;
-      }
-      location / { return 404; }
-  }
-  ```
-  注意 `proxy_pass` 要用 `192.168.31.46:60000` 而不是 `127.0.0.1:60000`（回环会被 ipp-usb 302 到 localhost）。
-- 验证：Windows 脚本 POST ScanJobs 201 → Location `http://hinas-cups.local/eSCL/ScanJobs/1416` → GET `/eSCL/ScanJobs/1416/NextDocument` 走 80 反代返回 `200 image/jpeg 28040B`（头 `ffd8ffe0`）。若 Windows 仍显示“失败”，删掉旧扫描仪条目重新添加；若连 `hinas-cups.local` 都解析失败，重启 Windows Wi-Fi/网卡或重启系统（Dnscache 缓存问题，服务端 mDNS 应答实测正常）。
+**正确配置**（`/etc/avahi/avahi-daemon.conf`，先备份；改完 `systemctl restart avahi-daemon` 并确认 active）：
+
+```ini
+[server]
+host-name=hinas-cups
+allow-interfaces=eth0,wlan0
+use-ipv4=yes
+use-ipv6=no
+
+[publish]
+publish-aaaa-on-ipv4=no
+```
+
+- `host-name` 用**唯一固定名**（`hinas-cups`）而不是系统 hostname，避免其它服务（如 Samba/wsdd 以旧主机名注册）造成 `Host name conflict` 自动改名为 `-2/-3`。
+- `allow-interfaces` 保持 `eth0,wlan0`（双接口各自广播自己的 A；Wi-Fi 客户端实测只收到 eth0 那份应答，单一 A 记录，无冲突）。不要写 `publish-aaaa-on-ipv6`。
+- 服务 TXT 中 `URF` 已改成实际支持的 `URF=V1.4,CP1,W8,PQ4,RS300,FN3`。
+- 验证方法：
+  - 服务器上：`timeout 6 avahi-resolve -n hinas-cups.local`（返回 IPv4）、`avahi-browse -rt _ipp._tcp`（看到 PTR/TXT/SRV）。
+  - Windows：`Clear-DnsClientCache` 后 `Resolve-DnsName hinas-cups.local` 应只返回 IPv4。
+  - **不要用 `Resolve-DnsName -Type PTR _ipp._tcp.local` 判断 mDNS 好坏**——Windows 的 Resolve-DnsName 对 `.local` 的 PTR 查询不走 mDNS，恒报“DNS 名称不存在”（实测服务正常时也这样）。
+- 安卓端：改完服务端后，手机需刷新 mDNS 缓存——关闭再打开“默认打印服务”，或开关飞行模式；仍不行就重启手机。应能看到 `HP Laser MFP 136a @ hinas-cups`。
+
+### Windows 扫描仪说明（补充）
+
+- Windows 里该扫描仪显示的名字来自固件 eSCL 自报的 MakeAndModel，是 **`HP Laser MFP 13x Series, 2.0.0`**（或 `HP Laser MFP 136a (USB) @ hinas-cups`），**看到 `13x Series` 不是认错型号，就是这台 136a**。
+- Windows 打印与扫描共用 ipp-usb（打印 CUPS→`ipp://localhost:60000/ipp/print` URF；扫描 eSCL `:60000/eSCL`），不要在扫描的同时打印。
+- eSCL 的 `Location` 缺 `:60000` 由宿主 nginx `/eSCL/` 反代承接，配置已放 `files/nginx/hp-escl.conf`（server_name 同时包含 `.46` 和 `.64`）。部署后 `nginx -t && systemctl reload nginx`。
+
+### 部署维护注意（2026-12-27 项目体检补充）
+
+- **运行容器已统一到最终镜像 `cups_hp:136a-urf`**（含 ipp-usb、rastertourf、`ServerAlias *`），容器名 `cups_hp`；队列由 `files/docker/setup_queue_urf.sh` 创建，配置保存在容器可写层，`docker restart` 不丢（monitor 的重启是 `docker restart`，不会丢）。若 `docker rm` 重建容器，必须重跑 `setup_queue_urf.sh`。
+- **磁盘清理**：HiNAS 这类 6.6GB 根分区的小机器很容易被 Docker build cache 占满（本次只剩 1.5GB，清理 `docker builder prune -af` + 无用构建镜像后回到 **2.9GB**）。每次构建完建议执行 `docker builder prune -f`；`docker system df` 定期查看。
+- 打印机 `cups` 队列的 `document-format-supported` 含 `application/octet-stream`（CUPS 默认 raw 直通），主流 IPP 驱动不会发它，但**不要手工用 `lp -o raw` 或打印工具发 SPL/QPDL**，否则仍可能乱打。
 
 ## 2. 硬件兼容性结论（HP Laser MFP 136a，实测）
 
