@@ -1,7 +1,7 @@
 # HP Laser MFP 136a 打印 + 扫描 Docker 部署指南（armhf / arm64 / x86_64 通用）
 
 > 在任意带 USB 口的 Linux 主机（NAS、迷你主机、树莓派、旧笔记本等）上用 Docker 部署：
-> - **CUPS 打印**：**ipp-usb（IPP-over-USB）+ 驱动无关 PCLm 队列**（当前推荐，见 §1.1；旧的 splix 路线见 §4.2，实测 136a 打出来是乱码，已弃用）
+> - **CUPS 打印**：**ipp-usb（IPP-over-USB）+ 自编 `rastertourf` 过滤器（image/urf）**（当前推荐，见 §1.1；旧的 splix 路线见 §4.2，实测 136a 打出来是乱码，已弃用；PCLm 也被固件拒绝）
 > - **扫描**：同一台上的 ipp-usb 同时提供 **eSCL 扫描**（端口 60000）；网页扫描 scanservjs 经 SANE airscan 使用它；Windows 原生扫描由宿主机 Avahi 静态广播 `_uscan._tcp` 发现（旧 AirSane 方案已弃用，见 §4.4）
 > - **Windows 自动发现打印机**（宿主机 Avahi 发布 mDNS `_ipp._tcp` → CUPS 631）
 > - **USB 拔插/重连自动恢复**（systemd 监控服务，跟随 `cups_hp` + `scanservjs_m1136` 两个容器）
@@ -37,7 +37,7 @@ export HINAS=                      # 本指南实测机器；其他机器留空�
 Windows 11 / macOS / 手机（同一局域网）
  ├─ mDNS _ipp._tcp   ──▶ $HOST_IP（宿主机 avahi，静态 /etc/avahi/services/hp-laser-mfp-136a.service）
  │      IPP 打印     ──▶ http://$HOST_IP:631/printers/$QUEUE
- │                         └─ 容器 $C_PRINT（CUPS 2.4 + 驱动无关 PCLm PPD）
+ │                         └─ 容器 $C_PRINT（CUPS 2.4 + 驱动无关 PPD + 自编 rastertourf：cups-raster → image/urf）
  │                               └─ ipp-usb（同容器，IPP-over-USB）──USB $USB_ID──▶ HP Laser MFP 136a
  ├─ 浏览器网页扫描   ──▶ http://$HOST_IP:8080/   （容器 $C_SCAN = scanservjs，SANE airscan → eSCL）
  │                               └─ HTTP eSCL http://$HOST_IP:60000/eSCL ──▶ ipp-usb（在 $C_PRINT 容器内）
@@ -53,84 +53,73 @@ Linux 主机 systemd：
 - 旧的 splix（`rastertoqpdl`）+ AirSane（SANE `xerox_mfp`）方案保留在 §4.2 / §4.4 仅作历史/故障回退参考：**实测 splix 对 136a 输出 QPDL 会被固件当文本打印（乱码 + 连续出纸）；AirSane 的 xerox_mfp 与 ipp-usb 互斥**。
 - 适用于 **Linux 主机**；Windows/macOS 上的 Docker Desktop 不做 USB 透传（客户端可以是 Windows/macOS/手机）。
 
-## 1.1 当前方案：ipp-usb + 驱动无关 PCLm 打印 + eSCL 扫描（2026-12-27，实测）
+## 1.1 当前方案：ipp-usb + 自编 rastertourf（image/urf）打印 + eSCL 扫描（2026-12-27 实测通过）
 
-### 原理与实测依据
+### 原理与格式实测（非常关键）
 
 | 发现 | 说明 |
 |---|---|
-| 136a 暴露 3 个 **IPP-USB 接口**（class 7 subclass 1 protocol 4），并宣告 `URF`/`PCLm`/`QPDL` | 可用 linux 标准 `ipp-usb`（Debian `ipp-usb 0.9.23-2+b7`，约 1.9MB，armhf 包有）直接驱动 |
-| IPP 属性 `document-format-supported = application/octet-stream, application/x-QPDL, image/urf, application/PCLm` | 没有 pwg-raster；cups-filters 1.28 只有 `rastertopclm`（把 CUPS raster 转成 `application/PCLm`），**没有 URF 生成器** → 队列选 **PCLm** |
-| ipp-usb 默认只读 loopback 且会 reset 外来 Host 的请求 | `/etc/ipp-usb/ipp-usb.conf` 里 `interface = all`、`dns-sd = disable`（mDNS 改由宿主 avahi 静态发布） |
-| ipp-usb 会把 USB 3 个接口全部 claim（占满） | SANE `xerox_mfp` 会报 `Invalid argument` → 扫描改走 ipp-usb 自己的 eSCL（`http://$HOST_IP:60000/eSCL`），AirSane 退役 |
-| 驱动无关 PPD 只写 `image/urf image/urf 100 -` 且缺 PCLm 属性 | `setup_queue.sh` 追加一行 `cupsFilter2 raster→application/PCLm 0 rastertopclm` 与 `cupsPclm*` 属性（见 `files/docker/pclm_attrs.txt`） |
-| ipp-usb 的 eSCL 在容器外需可达 | 发布 `-p 60000:60000`；`interface = all` 下 `http://$HOST_IP:60000/eSCL/...` 返回 200（`localhost` 访问会 302 到 `localhost`，LAN 不受影响） |
+| 136a 有 3 个 IPP-USB 接口（class 7/1/4，alt1），1284 ID 含 `SPL,URF,PWGRaster` | 可用 `ipp-usb`（Debian `ipp-usb 0.9.23-2+b7` armhf deb，解包即可）同时提供 IPP 打印（`/ipp/print`）与 eSCL 扫描（`/eSCL`），一个 USB 网关搞定打印+扫描 |
+| IPP `document-format-supported` = `application/octet-stream, application/x-QPDL, image/urf, application/PCLm` | 三个候选逐个人肉实测（见下表），**只有 `image/urf` 真正能打印** |
+| ipp-usb 默认只 loopback，且对非 localhost Host 会 reset | `/etc/ipp-usb/ipp-usb.conf` 设 `interface = all`、`dns-sd = disable`；容器发布 631 和 60000；LAN IP 访问 eSCL 直接 200（localhost 访问会 302 到 localhost） |
+| ipp-usb 会 claim 全部 3 个 USB 接口 | SANE `xerox_mfp` 报 `Invalid argument` → 扫描改走 ipp-usb eSCL，AirSane 退役；scanservjs 用 SANE `airscan`（清 `/var/lib/scanservjs/devices.json` 重新发现为 `airscan:e0:HP Laser MFP 136a (USB) @ <host>`） |
 
-### 部署步骤（在已有 `cups_hp:136a` 镜像与 scanservjs 容器基础上）
+**打印格式实测结果（2026-12-27）**：
+
+| 发送格式 / 生成方式 | 固件行为 | 结论 |
+|---|---|---|
+| `application/PCLm`（cups-filters 1.28 `rastertopclm` + `cupsPclm*` PPD 属性；曾作为过渡方案） | 任务先 processing/job-printing，随后 **`job-state=aborted`, `job-state-reasons=document-format-error`**，`job-impressions-completed=0`，完全不出纸。CUPS 侧会打印 `JOBSTATE: cups-retry-as-raster`、`Unable to cancel print job.` 且把 CUPS job 标成 completed（具欺骗性）——真相要看设备 `/ipp/print` 的 job 状态 | ❌ 固件拒绝 |
+| `application/x-QPDL` 或 `application/octet-stream`（splix `rastertoqpdl` 去掉 `@PJL ENTER LANGUAGE` 头的原始 QPDL） | 任务被接受并 `job-printing`，但固件按文本解释，**连吐几十页乱码**（`job-media-sheets-completed` 从 27 涨到 33）；原样带 PJL 的 splix QPDL 经 usblp 同样乱码 | ❌ 危险，禁用 |
+| **`image/urf`（Apple URF / UNIRAST，W8 8-bit 灰度 300dpi）** | **成功**：直接 Print-Job `image/urf` → `job-state` interpreting→printing→完成；经 CUPS + `rastertourf` 过滤后 `job-impressions-completed=1`，正常出 1 页 | ✅ 唯一可用 |
+
+URF 格式（从 Apple `rastertourf` 产物核对）：文件头 12B `UNIRAST\0` + u32be 页数；每页 32B 头：`bpp(8) colorspace(0=W) duplex quality 2xu32保留 width height dpi 8B保留`；每行先 1 字节行重复次数（额外份数），随后 run-length：`c<128` 下一像素重复 `c+1` 次，`c>128` 后跟 `257-c` 个 literal 像素，`c==128` 提前结束行。
+
+### 关键文件（仓库内）
+
+| 文件 | 作用 |
+|---|---|
+| `files/docker/Dockerfile.ipp` + `start-cups.sh` | 在 `cups_hp:136a` 上加入 ipp-usb（配置 `interface=all,dns-sd=disable`），入口后台跑 `ipp-usb debug` 并前台 `cupsd -f` |
+| `files/docker/rastertourf.c` + `Dockerfile.urf` | 自编 CUPS 过滤器：读 CUPS raster（8-bit `CUPS_CSPACE_SW`），输出 URF W8 300dpi；`Dockerfile.urf` 用 `cups_hp:136a` + gcc/libcups2-dev（USTC 源）编译出 armhf 二进制 |
+| `files/docker/Dockerfile.final` | 最终镜像 `cups_hp:136a-urf` = ipp-usb + rastertourf + 已写入 `ServerAlias *`（`printf '\nServerAlias *\n' >> /etc/cups/cupsd.conf`，注意换行） |
+| `files/docker/setup_queue_urf.sh` | 容器内运行：`driverless ipp://localhost:60000/ipp/print` 生成 PPD，追加 `*cupsFilter2: "application/vnd.cups-raster image/urf 0 rastertourf"`，`lpadmin` 建队列并 enable/accept/default |
+| `files/docker/setup_queue_pclm.legacy.sh`、`pclm_attrs.legacy.txt` | 已废弃的 PCLm 过渡方案，仅留档 |
+| `files/avahi/hp-laser-mfp-136a-scan.service` | 宿主 Avahi 静态 `_uscan._tcp`（port 60000，name `HP Laser MFP 136a (USB) @ %h`，UUID=16a65700-007c-1000-bb49-18f09fe518f0） |
+
+### 部署步骤（当前推荐，在已有 `cups_hp:136a` 基础上）
 
 ```bash
-# 1) 准备 ipp-usb（Debian 包，armhf 示例；其它架构取对应 arch）
-mkdir -p "$WORKDIR/ippusb" && cd "$WORKDIR/ippusb"
-curl -sSLO https://mirrors.ustc.edu.cn/debian/pool/main/i/ipp-usb/ipp-usb_0.9.23-2+b7_armhf.deb
-mkdir -p root && dpkg-deb -x ipp-usb_0.9.23-2+b7_armhf.deb root
-sed -i 's/^  interface = loopback/  interface = all/; s/^  dns-sd = enable/  dns-sd = disable/' \
-    root/etc/ipp-usb/ipp-usb.conf
-# 复制仓库 files/docker/Dockerfile.ipp、start-cups.sh（以及后面用的 setup_queue.sh、pclm_attrs.txt）到本目录
-
-# 2) 构建把 ipp-usb 打进 CUPS 的镜像（入口脚本：后台启动 ipp-usb，再前台跑 cupsd）
+# 1) 取 ipp-usb deb 解包到 /opt/ippusb/root，改 interface=all / dns-sd=disable；准备 Dockerfile.ipp/start-cups.sh 构建 cups_hp:136a-ipp
 docker build -q -f Dockerfile.ipp -t cups_hp:136a-ipp .
-
-# 3) 重建打印容器（多映射 60000 给 eSCL；entrypoint 换成 start-cups.sh）
+# 2) 编译 rastertourf（Dockerfile.urf 产出 /rastertourf 二进制），把它们放进 /opt/ippusb/ 后用 Dockerfile.final 合并成最终镜像：
+docker build -q -f Dockerfile.final -t cups_hp:136a-urf .
+# 3) 运行（发布 631 + 60000；入口 start-cups.sh 同时拉起 ipp-usb 与 cupsd）
 docker rm -f "$C_PRINT" 2>/dev/null
 docker run -d --name "$C_PRINT" --privileged --device /dev/bus/usb \
   -p 631:631 -p 60000:60000 --restart unless-stopped \
-  --entrypoint /usr/local/bin/start-cups.sh cups_hp:136a-ipp
+  --entrypoint /usr/local/bin/start-cups.sh cups_hp:136a-urf
 sleep 15
-# 反代/公网域名访问必须加 ServerAlias *（镜像里默认没有，务必加完重启）
-docker exec "$C_PRINT" sh -c 'grep -q "^ServerAlias" /etc/cups/cupsd.conf || printf "\nServerAlias *\n" >> /etc/cups/cupsd.conf'
-docker restart "$C_PRINT" && sleep 15
-
-# 4) 建驱动无关 PCLm 队列（脚本内部：driverless 取能力 → 插入 PCLm 过滤行 → 追加 cupsPclm 属性 → lpadmin）
-docker cp setup_queue.sh "$C_PRINT":/tmp/setup_queue.sh
-docker cp pclm_attrs.txt "$C_PRINT":/tmp/pclm_attrs.txt
-docker exec "$C_PRINT" sh /tmp/setup_queue.sh
-# 验证 PPD 里有两条 cupsFilter2 与 cupsPclm 属性；离线验证 PDF→PCLm（不碰打印机）：
-docker exec "$C_PRINT" sh -c 'grep -nE "^\*cupsFilter|cupsPclm" /etc/cups/ppd/HP_Laser_MFP_136a.ppd'
-docker exec "$C_PRINT" sh -c 'cupsfilter -p /etc/cups/ppd/HP_Laser_MFP_136a.ppd -m application/PCLm \
-  /usr/share/cups/data/default-testpage.pdf > /tmp/t.pclm 2>/tmp/t.err; ls -l /tmp/t.pclm; tail -3 /tmp/t.err'
-# 期望约 135KB PCLm，日志 rastertopclm exited with no errors
-# 真实测试（装纸后）：docker exec "$C_PRINT" lp -d "$QUEUE" /usr/share/cups/data/default-testpage.pdf
-
-# 5) 扫描：停用 AirSane（如还在），改为 ipp-usb 的 eSCL + 宿主 avahi 静态广播
-docker rm -f "$C_ESCAN" 2>/dev/null || true
-cp files/avahi/hp-laser-mfp-136a-scan.service /etc/avahi/services/hp-laser-mfp-136a-scan.service
-systemctl reload avahi-daemon
-# 验证 LAN eSCL（POST ScanJobs 201 → NextDocument image/jpeg）与 mDNS：
-curl -sS -o /dev/null -w '%{http_code}\n' http://$HOST_IP:60000/eSCL/ScannerCapabilities
-avahi-browse -rt _uscan._tcp | head -12
-
-# 6) scanservjs 改用 airscan 设备：清旧缓存（之前缓存的是 xerox_mfp 选项）并重启，让它重新发现
-docker exec "$C_SCAN" rm -f /var/lib/scanservjs/devices.json
-docker restart "$C_SCAN" && sleep 12
-curl -sS http://127.0.0.1:8080/api/v1/context | head -c 300
-# 期望 devices 只有 airscan:e0:HP Laser MFP 136a (USB) @ <hostname>；实测 API 扫描成功（png 落盘 $SCAN_DIR）
-
-# 7) 监控：容器列表去掉 AirSane；/etc/default/hp-printer-monitor 的 CONTAINERS 同步改为两个容器
-sed -i 's/^CONTAINERS=.*/CONTAINERS="cups_hp scanservjs_m1136"/' /etc/default/hp-printer-monitor
-systemctl restart hp-printer-monitor
+# 4) 建 URF 队列（队列配置保存在容器可写层；若重建容器需重跑）
+docker cp setup_queue_urf.sh "$C_PRINT":/tmp/setup_queue_urf.sh
+docker exec "$C_PRINT" sh /tmp/setup_queue_urf.sh
+docker exec "$C_PRINT" sh -c 'grep -nE "^\*cupsFilter" /etc/cups/ppd/HP_Laser_MFP_136a.ppd'
+# 期望：
+# 22:*cupsFilter2: "image/urf image/urf 0 -"
+# 23:*cupsFilter2: "application/vnd.cups-raster image/urf 0 rastertourf"
+# 5) 真实测试（装 A4 纸后）：
+docker exec "$C_PRINT" lp -d "$QUEUE" /usr/share/cups/data/default-testpage.pdf
+docker exec "$C_PRINT" lpstat -W completed -o | head -3
+# CUPS 侧 job-impressions-completed 应为 1；设备侧 Get-Jobs 应经历 processing→printing→消失
+# 6) 扫描部分同前行：停 AirSane，装 _uscan avahi 服务，清 scanservjs 的 devices.json 重新发现（见下）
 ```
 
-### 验证结果与注意事项（2026-12-27 实测）
+### 验证结果（2026-12-27 实测）
 
-- ipp-usb 识别 `HP Laser MFP 136a`（serial CNB3N19VFD）；IPP 属性 `printer-make-and-model=HP Laser MFP 136a`、`document-format-supported=…,image/urf,application/PCLm`；**注意它同时报告了 `printer-state-reasons=media-empty`（缺纸时 `printer-is-accepting-jobs=false`），需装纸才能出纸，这一点与驱动无关**。
-- eSCL：`POST /eSCL/ScanJobs → 201`、`NextDocument → image/jpeg`（79KB），`ScannerCapabilities` 3801 字节（MakeAndModel=HP Laser MFP 136a，300dpi 光学，平板）。
-- scanservjs：`/api/v1/context` 设备为 `airscan:e0:HP Laser MFP 136a (USB) @ hi3798mv100`；API `POST /api/v1/scan` pipeline=`PNG`、100dpi Color 成功，输出约 366KB PNG 到 `/opt/cups_hp/scans`（约 50s，airscan 首次较慢）。**不要在参数里传 `--source Platen`（airscan 设备该选项叫 Flatbed；不传即可）**。
-- 队列：`lpstat -p -d -v` 显示 `device for HP_Laser_MFP_136a: ipp://localhost:60000/ipp/print`，PPD `NickName=HP Laser MFP 136a, driverless, cups-filters 1.28.17`，`cupsFilter2` 两条（urf 直通 + raster→PCLm），`cupsPclm*` 7 个属性；`cupsfilter` 离线测试 135811 字节 PCLm 无错。
-- 公网域名访问：加 `ServerAlias *` 后带 `Host: print.77994466.xyz` 的 `GET /` 返回 200；管理页 `/admin` 仍暴露（用户自定义域名时请按 §8 加固）。
-- Windows 原生扫描仪：用新的 `_uscan._tcp`（名称 `HP Laser MFP 136a (USB) @ hi3798mv100`，端口 60000）；如系统的 eSCL 客户端因 ipp-usb 返回的 `Location` 省略端口（实测 `http://192.168.31.46/eSCL/ScanJobs/…` 无 `:60000`）而失败，可改用 scanservjs 网页扫描，或部署一个在 60000 端口反向补全端口的代理。
-- 已知小坑：`driverless` 生成的 PPD 需要 `Resolution` 相关 `cupsPclm*` 属性，否则 `rastertopclm` 报 `PPD file does not contain printer resolution information for PCLm`；`rastertopclm` 是包装脚本，内部调 `rastertopdf`（需要 QPDF/lcms 依赖，`cups-filters-core-drivers` 已含）。
-- ipp-usb 的 `Location` / `Host` 行为：以 `127.0.0.1` 访问会 302 到 `localhost`；`interface=all` 后以 LAN IP 的 Host 访问直接 200。容器内（`cups_hp`）CUPS 用 `ipp://localhost:60000/ipp/print` 访问即可，scanservjs 走宿主 IP `http://$HOST_IP:60000/eSCL`。
-
+- 直连 ipp-usb 发 `image/urf`（自写 URF 测试页 `/tmp/test.urf`，A4 300dpi 95KB→1169B RLE）：Print-Job 200，job 1411 从 processing→printing→完成，打印机 idle（printer-state-message = Printer is ready to print.），无 abort、无连续出纸。
+- CUPS 队列 `HP_Laser_MFP_136a-4`（`default-testpage.pdf`，经 `pdftopdf→gstoraster→rastertourf`）：CUPS `job-state=completed`，**`job-impressions-completed=1`**；设备 job 1412 interpreting→printing→完成；CUPS error_log 无 job 错误（仅 avahi 未运行提示）。
+- 扫描：scanimage -L 仅剩 `airscan:e0:HP Laser MFP 136a (USB) @ hi3798mv100`（`escl:http://[fe80::...]` 那条会 Invalid argument 被忽略）；scanservjs API `/api/v1/context` 仅此设备；API 扫描测试出 374KB PNG（~50s）；LAN eSCL 201 + JPEG 79KB。
+- 监控：`hp-printer-monitor` 的 `CONTAINERS` 与 `/etc/default/hp-printer-monitor` 均为 `cups_hp scanservjs_m1136`；重启容器后队列/PPD 保留（在容器层），重启后 `lpstat` 正常。**ipp-usb 的 `Location` 头省略端口（`http://IP/eSCL/ScanJobs/N`）**，Windows 原生扫描若因此失败用 scanservjs 即可。
+- 调试/防刷页经验：对未知格式先直连 `/ipp/print` 发小样并轮询 `job-media-sheets-completed`，>1 立即 `systemctl stop hp-printer-monitor && docker stop -t 1 cups_hp`；有纸时 `printer-is-accepting-jobs=true`，缺纸时 false（`media-empty`），此时提交任务会被拒/等待，勿急着重试。
+- 旧的 PCLm 表属方案（`setup_queue.sh` / `pclm_attrs.txt`）已归档为 `*.legacy.*`，**不要用于 136a**；`splix` 路线同样不要用（§4.2）。
 
 ## 2. 硬件兼容性结论（HP Laser MFP 136a，实测）
 

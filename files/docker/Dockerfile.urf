@@ -1,0 +1,5 @@
+FROM cups_hp:136a AS build
+RUN sed -i 's#deb.debian.org#mirrors.ustc.edu.cn#g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev libcups2-dev && rm -rf /var/lib/apt/lists/*
+COPY rastertourf.c /src/rastertourf.c
+RUN gcc -O2 -Wall -Wextra -o /rastertourf /src/rastertourf.c -lcups
