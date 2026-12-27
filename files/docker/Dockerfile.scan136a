@@ -1,0 +1,3 @@
+FROM scanservjs_m1136:latest
+# xerox_mfp (SANE) 后端默认不认识 03f0:f22a，需手动加 VID/PID
+RUN echo "usb 0x03f0 0xf22a" >> /etc/sane.d/xerox_mfp.conf

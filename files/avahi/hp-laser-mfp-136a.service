@@ -1,0 +1,27 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">HP Laser MFP 136a @ %h</name>
+  <service>
+    <type>_ipp._tcp</type>
+    <subtype>_print._sub._ipp._tcp</subtype>
+    <subtype>_universal._sub._ipp._tcp</subtype>
+    <port>631</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>qtotal=1</txt-record>
+    <txt-record>rp=printers/HP_Laser_MFP_136a</txt-record>
+    <txt-record>ty=HP Laser MFP 136a</txt-record>
+    <txt-record>product=(HP Laser MFP 136a)</txt-record>
+    <txt-record>note=HiNAS CUPS</txt-record>
+    <txt-record>priority=0</txt-record>
+    <txt-record>adminurl=http://<HiNAS_IP>:631/printers/HP_Laser_MFP_136a</txt-record>
+    <txt-record>pdl=application/octet-stream,application/pdf,application/postscript,image/jpeg,image/png,image/pwg-raster,image/urf</txt-record>
+    <txt-record>URF=none</txt-record>
+    <txt-record>UUID=<CUPS_QUEUE_UUID></txt-record>
+    <txt-record>Color=F</txt-record>
+    <txt-record>Duplex=F</txt-record>
+    <txt-record>printer-state=3</txt-record>
+    <txt-record>printer-type=0x801046</txt-record>
+    <txt-record>mopria-certified=1.3</txt-record>
+  </service>
+</service-group>

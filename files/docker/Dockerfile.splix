@@ -1,0 +1,12 @@
+FROM cups_hp:v2 AS build
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libcups2-dev libjbig-dev cups-ppdc && rm -rf /var/lib/apt/lists/*
+COPY splix-master /src
+WORKDIR /src
+# Debian bookworm 的 libcups2-dev 不提供 cups.pc（pkg-config），只有 cups-config，需要先改写 splix 的 module.mk
+RUN sed -i 's#`pkg-config --cflags cups`#`cups-config --cflags`#; s#`pkg-config --libs cups`#`cups-config --libs`#; s#`pkg-config --variable=cups_serverbin cups`#`cups-config --serverbin`#; s#`pkg-config --variable=cups_datadir cups`#`cups-config --datadir`#' module.mk
+# 136a 为黑白激光机，不需要 JBIG（Debian 无 libjbig85）；make install 前需先 make ppd 生成 PPD
+RUN make -j2 DISABLE_JBIG=1 && make ppd DISABLE_JBIG=1 && make install DISABLE_JBIG=1 DESTDIR=/out
+
+FROM cups_hp:v2
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcupsimage2 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/ /

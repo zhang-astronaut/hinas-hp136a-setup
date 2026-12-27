@@ -1,0 +1,15 @@
+[Unit]
+Description=HP Laser MFP 136a USB monitor (auto start/restart CUPS + scanservjs containers)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/bin/sh /usr/local/monitor_hp_printer.sh
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/hp-printer-monitor.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target

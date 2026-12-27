@@ -1,0 +1,14 @@
+FROM scanservjs_m1136:136a AS build
+RUN sed -i "s|deb.debian.org|mirrors.ustc.edu.cn|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cmake g++ make libavahi-client-dev libusb-1.0-0-dev libsane-dev libjpeg-dev libpng-dev && rm -rf /var/lib/apt/lists/*
+# 构建上下文里需要有 AirSane 源码目录：curl -sSL https://codeload.github.com/SimulPiscator/AirSane/tar.gz/refs/heads/master | tar -xz
+COPY AirSane-master /src
+WORKDIR /build
+RUN cmake /src && make -j2 && make install DESTDIR=/out
+
+FROM scanservjs_m1136:136a
+# 只拷需要的路径（/lib 在 usrmerge 基础镜像里是符号链接，整包 COPY /out/ / 会报非目录错误）
+COPY --from=build /out/usr/local/bin/airsaned /usr/local/bin/airsaned
+COPY --from=build /out/etc/airsane /etc/airsane
+COPY --from=build /out/etc/default/airsane /etc/default/airsane
+EXPOSE 8090
