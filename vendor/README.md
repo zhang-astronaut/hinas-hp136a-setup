@@ -1,6 +1,10 @@
 # vendor/ — 离线备份（防止上游链接/镜像失效）
 
-本目录保存搭建这套 HP Laser MFP 136a（HiNAS armhf）环境所需的**源码包、HP 插件与编译产物**，全部在 2026-12-27 从已验证的部署环境中取出并做 SHA256 校验。源码/二进制体积共约 12MB，适合直接放 Git；大体积的基础 Docker 镜像不在其中（见文末说明）。
+本目录保存搭建这套 HP Laser MFP 136a 环境所需的**编译前原始源码**、**HP 插件**与**编译后产物**，全部在 2026-12-27 从已验证的部署环境中取出并做 SHA256 校验。源码/二进制体积共约 12MB，适合直接放 Git；大体积的基础 Docker 镜像不在其中（见文末说明）。
+
+> 说明：`CUPS_HP-main.tar.gz`、`splix-master.tar.gz`、`AirSane-master.tar.gz` 是**编译前的原始源码快照**（未做任何修改；splix 的 `cups-config` 改写由 `Dockerfile.splix` 在构建时用 sed 完成，不污染源码包）；`hplip-3.22.10-plugin.run(.asc)` 是 `cups_hp:v2` 构建时下载的原始插件包；`artifacts/` 是从运行中容器取出的**编译后产物**（armhf）。在黑盒机器/断网环境可只用源码包重编，或直接复用 `artifacts/`。
+
+本目录的 Dockerfile 与脚本已按 `WORKDIR=/opt/printer`（示例）参数化，可部署到任意 Linux 机器（多架构见根 README 第 3 节）；`files/docker/*` 来自根仓库的通用版本。
 
 ## 文件清单
 

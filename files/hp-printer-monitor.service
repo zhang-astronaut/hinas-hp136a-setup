@@ -1,10 +1,12 @@
 [Unit]
-Description=HP Laser MFP 136a USB monitor (auto start/restart CUPS + scanservjs containers)
+Description=USB printer monitor (auto start/restart CUPS + scanner containers on reconnect)
 After=docker.service
 Requires=docker.service
 
 [Service]
 Type=simple
+# 可选：/etc/default/hp-printer-monitor 中可覆盖 PRINTER_USB_ID / CONTAINERS / INTERVAL
+EnvironmentFile=-/etc/default/hp-printer-monitor
 ExecStart=/bin/sh /usr/local/monitor_hp_printer.sh
 Restart=always
 RestartSec=5
