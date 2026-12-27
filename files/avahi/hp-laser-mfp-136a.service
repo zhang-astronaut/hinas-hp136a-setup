@@ -16,7 +16,7 @@
     <txt-record>priority=0</txt-record>
     <txt-record>adminurl=http://<HiNAS_IP>:631/printers/HP_Laser_MFP_136a</txt-record>
     <txt-record>pdl=application/octet-stream,application/pdf,application/postscript,image/jpeg,image/png,image/pwg-raster,image/urf</txt-record>
-    <txt-record>URF=none</txt-record>
+    <txt-record>URF=V1.4,CP1,W8,PQ4,RS300,FN3</txt-record>
     <txt-record>UUID=<CUPS_QUEUE_UUID></txt-record>
     <txt-record>Color=F</txt-record>
     <txt-record>Duplex=F</txt-record>
