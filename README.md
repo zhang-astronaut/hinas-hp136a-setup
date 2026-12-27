@@ -130,14 +130,43 @@ docker exec "$C_PRINT" lpstat -W completed -o | head -3
   ```ini
   [server]
   host-name=hinas-cups
-  allow-interfaces=eth0
+  allow-interfaces=eth0,wlan0
   use-ipv4=yes
   use-ipv6=no
   ```
+  - **必须把 wlan0 也算上**（若 HiNAS 同时连了有线 + Wi-Fi）：只留 `eth0` 时 Windows/手机（在 Wi-Fi 上）收不到 mDNS（实测路由器不转发 eth0→Wi-Fi 组播），现象是 Wi-Fi 客户端解析 `hinas-cups.local` 失败。`host-name=hinas-cups` 用唯一名字避免再次冲突即可；不要用 `deny-interfaces`/`allow-interfaces=eth0` 把 Wi-Fi 排掉。
+  - 不要加 `publish-aaaa-on-ipv4=no`：实测会让 Windows DNS Client 解析不到该名字（尽管应答里只有 IPv4 也会出问题），保留默认 AAAA 发布即可。
   - 服务文件里的 `%h` 会自动变成新主机名（服务名显示 `... @ hinas-cups`）；`avahi-resolve -n hinas-cups.local` 应只返回 `192.168.31.46`；`avahi-browse -rt _ipp._tcp` 的 `address` 应为 `192.168.31.46`。
   - **只 allow eth0 后，scanservjs 容器不再经 docker0 的 mDNS 发现设备**；需清 `/var/lib/scanservjs/devices.json` 并重启容器，让它重新发现（实测重新发现为 `escl:http://192.168.31.46:60000`，`scanimage -d "escl:http://192.168.31.46:60000"` 可扫；如果不行就在容器 `/etc/sane.d/airscan.conf` 的 `[devices]` 下手写 `"HP Laser MFP 136a" = http://192.168.31.46:60000/eSCL`）。
   - 手机端改完需关闭/重开“默认打印服务”或重启手机以清 mDNS 缓存；Windows 侧 `Clear-DnsClientCache` 后 `Resolve-DnsName hinas-cups.local` 应返回 192.168.31.46（另有 eth0 的 IPv6 AAAA，不影响）。
 - 备份：原配置在 `/etc/avahi/avahi-daemon.conf.bak`。
+
+### Windows 扫描仪失败：ipp-usb eSCL 的 Location 缺少 :60000（2026-12-27 晚修复）
+
+- 现象：Windows 设置里出现 `HP Laser MFP 136a (USB) @ hinas-cups` 但状态“失败”；`ScannerCapabilities/ScannerStatus` 直接访问 60000 正常。
+- 原因：Windows 客户端 `POST http://host:60000/eSCL/ScanJobs` 返回 `201`，但 **`Location: http://host/eSCL/ScanJobs/NNN` 没有端口**（固件/ipp-usb 只回落到默认 80 端口），Windows 跟随该 URL 请求 80 端口的 nginx → 404。
+- 修复：在宿主 nginx 的 80 端口加一个虚拟主机把 `/eSCL/` 反代到 ipp-usb（`/etc/nginx/conf.d/hp-escl.conf`）：
+  ```nginx
+  server {
+      listen 80;
+      listen [::]:80;
+      server_name hinas-cups.local hinas-cups 192.168.31.46;
+      location /eSCL/ {
+          proxy_pass http://192.168.31.46:60000;
+          proxy_http_version 1.1;
+          proxy_set_header Host $host:60000;
+          proxy_set_header Connection "";
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 300s;
+          proxy_send_timeout 300s;
+          client_max_body_size 0;
+      }
+      location / { return 404; }
+  }
+  ```
+  注意 `proxy_pass` 要用 `192.168.31.46:60000` 而不是 `127.0.0.1:60000`（回环会被 ipp-usb 302 到 localhost）。
+- 验证：Windows 脚本 POST ScanJobs 201 → Location `http://hinas-cups.local/eSCL/ScanJobs/1416` → GET `/eSCL/ScanJobs/1416/NextDocument` 走 80 反代返回 `200 image/jpeg 28040B`（头 `ffd8ffe0`）。若 Windows 仍显示“失败”，删掉旧扫描仪条目重新添加；若连 `hinas-cups.local` 都解析失败，重启 Windows Wi-Fi/网卡或重启系统（Dnscache 缓存问题，服务端 mDNS 应答实测正常）。
 
 ## 2. 硬件兼容性结论（HP Laser MFP 136a，实测）
 
