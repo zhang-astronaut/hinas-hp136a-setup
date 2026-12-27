@@ -1,0 +1,7 @@
+*cupsPclmSourceResolutionSupported: "300dpi"
+*cupsPclmSourceResolutionDefault: "300dpi"
+*cupsPclmStripHeightSupported: "1,2,4,7,8,16,32,64"
+*cupsPclmStripHeightPreferred: "16"
+*cupsPclmCompressionMethodSupported: "FLATE,JPEG"
+*cupsPclmCompressionMethodPreferred: "FLATE"
+*cupsPclmRasterBackSide: "False"

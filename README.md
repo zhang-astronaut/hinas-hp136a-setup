@@ -1,15 +1,14 @@
 # HP Laser MFP 136a 打印 + 扫描 Docker 部署指南（armhf / arm64 / x86_64 通用）
 
 > 在任意带 USB 口的 Linux 主机（NAS、迷你主机、树莓派、旧笔记本等）上用 Docker 部署：
-> - **CUPS 打印**（splix 驱动）
-> - **SANE 网页扫描**（scanservjs）
-> - **eSCL 无线扫描**（AirSane，让 Windows 11 / macOS / iOS / Android 原生发现扫描仪）
-> - **Windows 自动发现打印机与扫描仪**（宿主机 Avahi 发布 mDNS）
-> - **USB 拔插/重连自动恢复**（systemd 监控服务）
+> - **CUPS 打印**：**ipp-usb（IPP-over-USB）+ 驱动无关 PCLm 队列**（当前推荐，见 §1.1；旧的 splix 路线见 §4.2，实测 136a 打出来是乱码，已弃用）
+> - **扫描**：同一台上的 ipp-usb 同时提供 **eSCL 扫描**（端口 60000）；网页扫描 scanservjs 经 SANE airscan 使用它；Windows 原生扫描由宿主机 Avahi 静态广播 `_uscan._tcp` 发现（旧 AirSane 方案已弃用，见 §4.4）
+> - **Windows 自动发现打印机**（宿主机 Avahi 发布 mDNS `_ipp._tcp` → CUPS 631）
+> - **USB 拔插/重连自动恢复**（systemd 监控服务，跟随 `cups_hp` + `scanservjs_m1136` 两个容器）
 >
 > 本机实测环境为 HiNAS（armv7l/armhf），但所有步骤已参数化，**同一套 Dockerfile / 脚本可直接用于 x86_64、arm64、armhf 的 Debian/Ubuntu 类 Linux 主机**（详见「跨机器与架构」）。
 > 上游参考：[ysk666666/CUPS_HP](https://github.com/ysk666666/CUPS_HP)（原仓库面向 HP M1136 + HPLIP；本指南适配实际机型 HP Laser MFP 136a 并补充扫描/发现/自恢复）。
-> 实测时间：2026-12-26。
+> 实测时间：2026-12-26（初版 splix + AirSane）；**2026-12-27 更新为 ipp-usb + PCLm 与 eSCL 方案（当前推荐，见 §1.1）**。
 
 ## 0. 变量约定（先按你的环境设置）
 
@@ -24,33 +23,114 @@ export HOST_NAME=hi3798mv100       # 主机名（Avahi %h 自动取；AirSane -h
 # 容器名（可改，三处同步：docker run --name、monitor CONTAINERS、README 对应命令）
 export C_PRINT=cups_hp
 export C_SCAN=scanservjs_m1136
-export C_ESCAN=airsane_136a
-export CONTAINERS="$C_PRINT $C_SCAN $C_ESCAN"
+export C_ESCAN=airsane_136a       # 仅旧方案使用（已退役，见 §1.1）
+export CONTAINERS="$C_PRINT $C_SCAN"   # 当前方案只需这两个容器（ipp-usb 在 cups_hp 容器内）
 export SCAN_DIR=$WORKDIR/scans     # 网页扫描输出目录（宿主机持久化）
 export HINAS=                      # 本指南实测机器；其他机器留空，用上面的通用变量即可
 ```
 
 > 为便于对照，文中示例值沿用实测机器的路径/名称（如 `$WORKDIR` 在原 HiNAS 上实际是 `/opt/CUPS_HP`、`/opt/ULD`，`$SCAN_DIR` 是 `/opt/cups_hp/scans`）。**换新机器时统一用 $WORKDIR 即可，不必照搬原路径。**
 
-## 1. 最终架构
+## 1. 最终架构（2026-12-27 当前在用）
 
 ```
 Windows 11 / macOS / 手机（同一局域网）
  ├─ mDNS _ipp._tcp   ──▶ $HOST_IP（宿主机 avahi，静态 /etc/avahi/services/hp-laser-mfp-136a.service）
  │      IPP 打印     ──▶ http://$HOST_IP:631/printers/$QUEUE
- │                         └─ 容器 $C_PRINT（CUPS 2.4 + PPD laser13x + 过滤器 rastertoqpdl/splix）
- │                               └─ USB $USB_ID ─▶ HP Laser MFP 136a
- ├─ 浏览器网页扫描   ──▶ http://$HOST_IP:8080/   （容器 $C_SCAN = scanservjs，文件落盘 $SCAN_DIR）
- └─ mDNS _uscan._tcp ──▶ 宿主机 avahi（由 AirSane 经 /run/dbus 动态注册）
-        eSCL 扫描     ──▶ http://$HOST_IP:8090/eSCL   （容器 $C_ESCAN = AirSane，SANE xerox_mfp）
+ │                         └─ 容器 $C_PRINT（CUPS 2.4 + 驱动无关 PCLm PPD）
+ │                               └─ ipp-usb（同容器，IPP-over-USB）──USB $USB_ID──▶ HP Laser MFP 136a
+ ├─ 浏览器网页扫描   ──▶ http://$HOST_IP:8080/   （容器 $C_SCAN = scanservjs，SANE airscan → eSCL）
+ │                               └─ HTTP eSCL http://$HOST_IP:60000/eSCL ──▶ ipp-usb（在 $C_PRINT 容器内）
+ └─ mDNS _uscan._tcp ──▶ 宿主机 avahi（静态 /etc/avahi/services/hp-laser-mfp-136a-scan.service）
+        eSCL 扫描     ──▶ http://$HOST_IP:60000/eSCL
 
 Linux 主机 systemd：
  ├─ docker.service（enabled）
- └─ hp-printer-monitor.service（/usr/local/monitor_hp_printer.sh，每 10s 检查 USB，自动启动/重启上面 3 个容器）
+ └─ hp-printer-monitor.service（/usr/local/monitor_hp_printer.sh，每 10s 检查 USB，自动启动/重启 $C_PRINT、$C_SCAN）
 ```
 
-- 打印机与扫描仪**共用同一个 USB 设备**，不要同一时刻同时执行扫描/打印。
-- 适用于 **Linux 主机**；Windows/macOS 上的 Docker Desktop 不做 USB 透传，不建议作为部署宿主（客户端可以是 Windows/macOS/手机）。
+- **ipp-usb 是唯一的 USB 访问者**：它同时提供 IPP 打印（`/ipp/print`）和 eSCL 扫描（`/eSCL`），CUPS 与 scanservjs 都通过本地 HTTP 访问它 → 打印与扫描不再抢 USB 接口，也不依赖 `xerox_mfp`/splix。
+- 旧的 splix（`rastertoqpdl`）+ AirSane（SANE `xerox_mfp`）方案保留在 §4.2 / §4.4 仅作历史/故障回退参考：**实测 splix 对 136a 输出 QPDL 会被固件当文本打印（乱码 + 连续出纸）；AirSane 的 xerox_mfp 与 ipp-usb 互斥**。
+- 适用于 **Linux 主机**；Windows/macOS 上的 Docker Desktop 不做 USB 透传（客户端可以是 Windows/macOS/手机）。
+
+## 1.1 当前方案：ipp-usb + 驱动无关 PCLm 打印 + eSCL 扫描（2026-12-27，实测）
+
+### 原理与实测依据
+
+| 发现 | 说明 |
+|---|---|
+| 136a 暴露 3 个 **IPP-USB 接口**（class 7 subclass 1 protocol 4），并宣告 `URF`/`PCLm`/`QPDL` | 可用 linux 标准 `ipp-usb`（Debian `ipp-usb 0.9.23-2+b7`，约 1.9MB，armhf 包有）直接驱动 |
+| IPP 属性 `document-format-supported = application/octet-stream, application/x-QPDL, image/urf, application/PCLm` | 没有 pwg-raster；cups-filters 1.28 只有 `rastertopclm`（把 CUPS raster 转成 `application/PCLm`），**没有 URF 生成器** → 队列选 **PCLm** |
+| ipp-usb 默认只读 loopback 且会 reset 外来 Host 的请求 | `/etc/ipp-usb/ipp-usb.conf` 里 `interface = all`、`dns-sd = disable`（mDNS 改由宿主 avahi 静态发布） |
+| ipp-usb 会把 USB 3 个接口全部 claim（占满） | SANE `xerox_mfp` 会报 `Invalid argument` → 扫描改走 ipp-usb 自己的 eSCL（`http://$HOST_IP:60000/eSCL`），AirSane 退役 |
+| 驱动无关 PPD 只写 `image/urf image/urf 100 -` 且缺 PCLm 属性 | `setup_queue.sh` 追加一行 `cupsFilter2 raster→application/PCLm 0 rastertopclm` 与 `cupsPclm*` 属性（见 `files/docker/pclm_attrs.txt`） |
+| ipp-usb 的 eSCL 在容器外需可达 | 发布 `-p 60000:60000`；`interface = all` 下 `http://$HOST_IP:60000/eSCL/...` 返回 200（`localhost` 访问会 302 到 `localhost`，LAN 不受影响） |
+
+### 部署步骤（在已有 `cups_hp:136a` 镜像与 scanservjs 容器基础上）
+
+```bash
+# 1) 准备 ipp-usb（Debian 包，armhf 示例；其它架构取对应 arch）
+mkdir -p "$WORKDIR/ippusb" && cd "$WORKDIR/ippusb"
+curl -sSLO https://mirrors.ustc.edu.cn/debian/pool/main/i/ipp-usb/ipp-usb_0.9.23-2+b7_armhf.deb
+mkdir -p root && dpkg-deb -x ipp-usb_0.9.23-2+b7_armhf.deb root
+sed -i 's/^  interface = loopback/  interface = all/; s/^  dns-sd = enable/  dns-sd = disable/' \
+    root/etc/ipp-usb/ipp-usb.conf
+# 复制仓库 files/docker/Dockerfile.ipp、start-cups.sh（以及后面用的 setup_queue.sh、pclm_attrs.txt）到本目录
+
+# 2) 构建把 ipp-usb 打进 CUPS 的镜像（入口脚本：后台启动 ipp-usb，再前台跑 cupsd）
+docker build -q -f Dockerfile.ipp -t cups_hp:136a-ipp .
+
+# 3) 重建打印容器（多映射 60000 给 eSCL；entrypoint 换成 start-cups.sh）
+docker rm -f "$C_PRINT" 2>/dev/null
+docker run -d --name "$C_PRINT" --privileged --device /dev/bus/usb \
+  -p 631:631 -p 60000:60000 --restart unless-stopped \
+  --entrypoint /usr/local/bin/start-cups.sh cups_hp:136a-ipp
+sleep 15
+# 反代/公网域名访问必须加 ServerAlias *（镜像里默认没有，务必加完重启）
+docker exec "$C_PRINT" sh -c 'grep -q "^ServerAlias" /etc/cups/cupsd.conf || printf "\nServerAlias *\n" >> /etc/cups/cupsd.conf'
+docker restart "$C_PRINT" && sleep 15
+
+# 4) 建驱动无关 PCLm 队列（脚本内部：driverless 取能力 → 插入 PCLm 过滤行 → 追加 cupsPclm 属性 → lpadmin）
+docker cp setup_queue.sh "$C_PRINT":/tmp/setup_queue.sh
+docker cp pclm_attrs.txt "$C_PRINT":/tmp/pclm_attrs.txt
+docker exec "$C_PRINT" sh /tmp/setup_queue.sh
+# 验证 PPD 里有两条 cupsFilter2 与 cupsPclm 属性；离线验证 PDF→PCLm（不碰打印机）：
+docker exec "$C_PRINT" sh -c 'grep -nE "^\*cupsFilter|cupsPclm" /etc/cups/ppd/HP_Laser_MFP_136a.ppd'
+docker exec "$C_PRINT" sh -c 'cupsfilter -p /etc/cups/ppd/HP_Laser_MFP_136a.ppd -m application/PCLm \
+  /usr/share/cups/data/default-testpage.pdf > /tmp/t.pclm 2>/tmp/t.err; ls -l /tmp/t.pclm; tail -3 /tmp/t.err'
+# 期望约 135KB PCLm，日志 rastertopclm exited with no errors
+# 真实测试（装纸后）：docker exec "$C_PRINT" lp -d "$QUEUE" /usr/share/cups/data/default-testpage.pdf
+
+# 5) 扫描：停用 AirSane（如还在），改为 ipp-usb 的 eSCL + 宿主 avahi 静态广播
+docker rm -f "$C_ESCAN" 2>/dev/null || true
+cp files/avahi/hp-laser-mfp-136a-scan.service /etc/avahi/services/hp-laser-mfp-136a-scan.service
+systemctl reload avahi-daemon
+# 验证 LAN eSCL（POST ScanJobs 201 → NextDocument image/jpeg）与 mDNS：
+curl -sS -o /dev/null -w '%{http_code}\n' http://$HOST_IP:60000/eSCL/ScannerCapabilities
+avahi-browse -rt _uscan._tcp | head -12
+
+# 6) scanservjs 改用 airscan 设备：清旧缓存（之前缓存的是 xerox_mfp 选项）并重启，让它重新发现
+docker exec "$C_SCAN" rm -f /var/lib/scanservjs/devices.json
+docker restart "$C_SCAN" && sleep 12
+curl -sS http://127.0.0.1:8080/api/v1/context | head -c 300
+# 期望 devices 只有 airscan:e0:HP Laser MFP 136a (USB) @ <hostname>；实测 API 扫描成功（png 落盘 $SCAN_DIR）
+
+# 7) 监控：容器列表去掉 AirSane；/etc/default/hp-printer-monitor 的 CONTAINERS 同步改为两个容器
+sed -i 's/^CONTAINERS=.*/CONTAINERS="cups_hp scanservjs_m1136"/' /etc/default/hp-printer-monitor
+systemctl restart hp-printer-monitor
+```
+
+### 验证结果与注意事项（2026-12-27 实测）
+
+- ipp-usb 识别 `HP Laser MFP 136a`（serial CNB3N19VFD）；IPP 属性 `printer-make-and-model=HP Laser MFP 136a`、`document-format-supported=…,image/urf,application/PCLm`；**注意它同时报告了 `printer-state-reasons=media-empty`（缺纸时 `printer-is-accepting-jobs=false`），需装纸才能出纸，这一点与驱动无关**。
+- eSCL：`POST /eSCL/ScanJobs → 201`、`NextDocument → image/jpeg`（79KB），`ScannerCapabilities` 3801 字节（MakeAndModel=HP Laser MFP 136a，300dpi 光学，平板）。
+- scanservjs：`/api/v1/context` 设备为 `airscan:e0:HP Laser MFP 136a (USB) @ hi3798mv100`；API `POST /api/v1/scan` pipeline=`PNG`、100dpi Color 成功，输出约 366KB PNG 到 `/opt/cups_hp/scans`（约 50s，airscan 首次较慢）。**不要在参数里传 `--source Platen`（airscan 设备该选项叫 Flatbed；不传即可）**。
+- 队列：`lpstat -p -d -v` 显示 `device for HP_Laser_MFP_136a: ipp://localhost:60000/ipp/print`，PPD `NickName=HP Laser MFP 136a, driverless, cups-filters 1.28.17`，`cupsFilter2` 两条（urf 直通 + raster→PCLm），`cupsPclm*` 7 个属性；`cupsfilter` 离线测试 135811 字节 PCLm 无错。
+- 公网域名访问：加 `ServerAlias *` 后带 `Host: print.77994466.xyz` 的 `GET /` 返回 200；管理页 `/admin` 仍暴露（用户自定义域名时请按 §8 加固）。
+- Windows 原生扫描仪：用新的 `_uscan._tcp`（名称 `HP Laser MFP 136a (USB) @ hi3798mv100`，端口 60000）；如系统的 eSCL 客户端因 ipp-usb 返回的 `Location` 省略端口（实测 `http://192.168.31.46/eSCL/ScanJobs/…` 无 `:60000`）而失败，可改用 scanservjs 网页扫描，或部署一个在 60000 端口反向补全端口的代理。
+- 已知小坑：`driverless` 生成的 PPD 需要 `Resolution` 相关 `cupsPclm*` 属性，否则 `rastertopclm` 报 `PPD file does not contain printer resolution information for PCLm`；`rastertopclm` 是包装脚本，内部调 `rastertopdf`（需要 QPDF/lcms 依赖，`cups-filters-core-drivers` 已含）。
+- ipp-usb 的 `Location` / `Host` 行为：以 `127.0.0.1` 访问会 302 到 `localhost`；`interface=all` 后以 LAN IP 的 Host 访问直接 200。容器内（`cups_hp`）CUPS 用 `ipp://localhost:60000/ipp/print` 访问即可，scanservjs 走宿主 IP `http://$HOST_IP:60000/eSCL`。
+
 
 ## 2. 硬件兼容性结论（HP Laser MFP 136a，实测）
 
@@ -115,7 +195,9 @@ docker run --rm cups_hp:v2 sh -c 'ls -l /usr/share/hplip/prnt/plugins/; head -2 
 > 离线/上游失效时：`vendor/CUPS_HP-main.tar.gz` 是同一份原始源码；`vendor/hplip-3.22.10-plugin.run(.asc)` 可在 `openprinting.org` 失效时 `COPY` 进镜像并改用本地路径（见 `vendor/README.md`）。
 > 本机 136a 不用 HPLIP，但 `cups_hp:v2` 仍作为后续镜像的基础层（提供 CUPS 及依赖）。
 
-### 4.2 打印：编译 splix 得到 `cups_hp:136a`
+### 4.2（旧方案，已弃用，仅留档）打印：编译 splix 得到 `cups_hp:136a`
+
+> **2026-12-27 实测：splix 2.0.2 的 `laser13x.ppd` 对 136a 输出 QPDL（`@PJL ENTER LANGUAGE = QPDL`）不被固件接受，打印机把二进制当文本打出乱码并连续出纸；OpenPrinting 也标 13x 为 Untested。当前请用 §1.1 的 ipp-usb + PCLm。本段保留编译要点供其它 splix 兼容机型参考。**
 
 ```bash
 mkdir -p "$WORKDIR/splix-build" && cd "$WORKDIR/splix-build"
@@ -160,6 +242,8 @@ docker exec "$C_PRINT" lpstat -W completed -o
 
 ### 4.3 网页扫描：`scanservjs`（容器名 `$C_SCAN`）
 
+> **注意（当前方案）**：使用 §1.1 的 ipp-usb 后，容器里的 `xerox_mfp` 无法访问 USB，`scanimage -L` 会看到 `airscan:e0:HP Laser MFP 136a (USB) @ <host>`；需删除 `/var/lib/scanservjs/devices.json` 让 scanservjs 重新发现（见 §1.1 步骤 6）。`Dockerfile.scan136a` 的 xerox_mfp 配置仅在旧方案或不用 ipp-usb 时需要。
+
 ```bash
 # 拉基础镜像（若 Docker Hub 直连慢/被污染，可用可用镜像源再打 tag；原实测用 docker.1ms.run）
 docker pull sbs20/scanservjs:latest        # 如失败：docker pull docker.1ms.run/sbs20/scanservjs:latest && docker tag ... sbs20/scanservjs:latest
@@ -177,7 +261,9 @@ docker exec "$C_SCAN" scanimage -L
 
 > 镜像名 `scanservjs_m1136:136a` 沿用上游脚本命名（原仓库面向 M1136）；其实只是标签，可换名但要同步 `C_SCAN`。`Dockerfile.scan136a` 只做一件事：把 `usb 0x03f0 0xf22a` 追加到 `/etc/sane.d/xerox_mfp.conf`（其他机型把 ID 换成你的 `USB_ID`，如 M1136 的 `usb 0x03f0 0x042a`）。
 
-### 4.4 eSCL 扫描（Windows 原生发现）：`airsane`（容器名 `$C_ESCAN`）
+### 4.4（旧方案，已废弃）eSCL 扫描：`airsane`（容器名 `$C_ESCAN`）
+
+> **2026-12-27 起 AirSane 已退役**：其扫描依赖 SANE `xerox_mfp`，与 ipp-usb 抢占 USB 接口；Windows 扫描仪发现改由 ipp-usb 的 eSCL + 宿主 avahi 静态 `_uscan._tcp` 提供（§1.1）。本段仅留作回退。
 
 ```bash
 mkdir -p "$WORKDIR/airsane" && cd "$WORKDIR/airsane"
@@ -231,7 +317,7 @@ avahi-browse -rt _ipp._tcp | grep -A8 'eth0 IPv4\|IPv4'
   ```
 - Windows 侧：设置 → 蓝牙和其他设备 → 打印机和扫描仪 → 添加设备，等出现 `HP Laser MFP 136a @ <hostname>` 添加即可（Windows 保护打印模式下使用 Microsoft IPP Class Driver）。若防火墙弹窗允许专用网络；Windows 网络设为“公用”也能解析 mDNS（实测）。
 - 手动兜底：`我需要的打印机不在列表中` → `使用 IP 地址或主机名添加打印机` → 设备类型 `IPP 打印机` → 主机 `$HOST_IP:631`、队列 `$QUEUE`；或按名称填 `http://$HOST_IP:631/printers/$QUEUE`。
-- 扫描仪：Windows“添加设备”出现 `Samsung HP Laser MFP 136a`；136a 是平板机，扫描源选 **平板（Platen）**，不要选 ADF。
+- 扫描仪（旧 AirSane 时代）：Windows“添加设备”出现 `Samsung HP Laser MFP 136a`；**当前方案**改为 `HP Laser MFP 136a (USB) @ <hostname>`（见 §1.1），136a 是平板机，扫描源选 **平板（Platen）**，不要选 ADF。
 
 ### 4.6 USB 拔插自动恢复：`hp-printer-monitor.service`
 
@@ -244,7 +330,7 @@ systemctl daemon-reload && systemctl enable --now hp-printer-monitor.service
 tail -f /var/log/hp-printer-monitor.log
 ```
 
-行为（脚本默认 `CONTAINERS="cups_hp scanservjs_m1136 airsane_136a"`，可被 `/etc/default/hp-printer-monitor` 覆盖）：
+行为（脚本默认 `CONTAINERS="cups_hp scanservjs_m1136"`，可被 `/etc/default/hp-printer-monitor` 覆盖；旧方案曾含 `airsane_136a`，现已退役）：
 - 打印机**断开**：**不停容器**（631/8080/8090 继续可用），只写一条日志；
 - **重新接入 / USB 设备号（busnum:devnum）变化 / 开机首次检测 / 容器未运行**：`docker start` 或 `docker restart -t 20` 三个容器，刷新各自容器内 `/dev/bus/usb/BBB/DDD` 节点；
 - 容器在跑但看不到当前节点：重启对应容器兜底；

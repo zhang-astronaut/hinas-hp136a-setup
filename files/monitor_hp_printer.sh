@@ -3,13 +3,14 @@
 # 监控 HP Laser MFP 136a（USB ID 03f0:f22a）的连接状态：
 #   - 打印机断开：不停容器（网页服务保持可用），仅记录日志
 #   - 打印机重新接入 / USB 设备号变化 / 开机首次检测到打印机 / 容器未运行：
-#       启动或重启 cups_hp、scanservjs_m1136、airsane_136a，刷新容器内 /dev/bus/usb 节点
+#       启动或重启 cups_hp、scanservjs_m1136，刷新容器内 /dev/bus/usb 节点
+#       （AirSane 已退役：扫描改由 cups_hp 容器内 ipp-usb 的 eSCL 提供）
 #   - 运行中但容器内看不到当前 USB 节点：重启对应容器兜底
 # 默认 ID/容器/间隔可用环境变量覆盖，便于测试：
 #   PRINTER_USB_ID=dead:beef CONTAINERS="cups_hp scanservjs_m1136" INTERVAL=2 sh monitor_hp_printer.sh
 
 PRINTER_USB_ID="${PRINTER_USB_ID:-03f0:f22a}"
-CONTAINERS="${CONTAINERS:-cups_hp scanservjs_m1136 airsane_136a}"
+CONTAINERS="${CONTAINERS:-cups_hp scanservjs_m1136}"
 INTERVAL="${INTERVAL:-10}"
 DOCKER_BIN="${DOCKER_BIN:-docker}"
 

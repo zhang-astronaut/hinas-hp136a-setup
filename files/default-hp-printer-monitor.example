@@ -3,6 +3,6 @@
 # 打印机 USB VID:PID（lsusb / /sys/bus/usb/devices/*/idVendor:idProduct）
 PRINTER_USB_ID=03f0:f22a
 # 需要跟随 USB 接入/重连自动启动或重启的容器（空格分隔）
-CONTAINERS="cups_hp scanservjs_m1136 airsane_136a"
+CONTAINERS="cups_hp scanservjs_m1136"
 # 轮询间隔（秒）
 INTERVAL=10
