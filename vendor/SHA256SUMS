@@ -1,0 +1,10 @@
+80f4a240ccb69d2ee49fcd0279759aa44521ecc7921353757df5a3a5be9ed16e  ./AirSane-master.tar.gz
+70afad9a5bae3d853aef66f02fc7883f4d22e90585fac0b49f56d7505356ee07  ./artifacts/airsaned-armhf
+2e3d1c92abc40fe53776815c1cbe93d1a0138bf655f019b00984c53122fadab0  ./artifacts/airsane-options.conf
+0150186b67f973e61720d53e771e4e9526d2cd0315408940de6096627eb1f469  ./artifacts/laser13x.ppd
+00207f606c3de10388385d61a2eee3453ce63c60e827b6154d16fa21d474e3ab  ./artifacts/pstoqpdl-armhf
+b15b9731d131d7a4aaa234a144d1fc340606ce380868c1e8324a3dde92e840fa  ./artifacts/rastertoqpdl-armhf
+7e94abc23dfe0a1bd0b4efb31949baf1b755c6c9762e4fce47b1481fcc33687b  ./CUPS_HP-main.tar.gz
+bb9648ea0626a9b3cfa29e260348d5d617f328c55b66eda346384c04f4740b1f  ./hplip-3.22.10-plugin.run
+e8bbe1babce6d52e98bdf1007c558fbf528a8e164ecd31075ba17c78fd6b37e3  ./hplip-3.22.10-plugin.run.asc
+a811e06151a852965c5adeb7e8d5c3f7c2f4cdeac3e65db920d146bc250f0936  ./splix-master.tar.gz

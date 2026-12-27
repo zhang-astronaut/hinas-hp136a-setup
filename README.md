@@ -273,3 +273,13 @@ avahi-browse -rt _uscan._tcp | head -20
 - 仓库默认给镜像内 root 设了 `root/root` 并开启 CUPS Web 管理（`WebInterface Yes`）；本部署只面向家庭内网，切勿直接端口映射到公网。
 - 如需远程：优先 VPN（Tailscale/WireGuard）；必须用公网时先改 CUPS 凭据、隔离管理路径、加认证/限速，并考虑 Cloudflare Access 保护浏览器入口。
 - 本仓库文件**不包含任何 SSH/CUPS/Cloudflare 凭据**；请勿把密码、token 写进仓库。
+
+## 9. vendor/ 离线备份
+
+`vendor/` 目录保存了重建本方案所需的轻量文件（约 12MB），防止上游链接或镜像源以后失效：
+
+- `CUPS_HP-main.tar.gz`、`splix-master.tar.gz`、`AirSane-master.tar.gz`：三个源码仓库的原始快照（`codeload` 下载于 2026-12-27）。
+- `hplip-3.22.10-plugin.run` + `.asc`：openprinting 的 HP 插件（`cups_hp:v2` 构建用）。
+- `artifacts/`：已编译/生成的 armhf 产物——`airsaned-armhf`、`rastertoqpdl-armhf`、`pstoqpdl-armhf`、`laser13x.ppd`、`airsane-options.conf`。
+- `SHA256SUMS`：全部文件的校验和（`cd vendor && sed 's#^\./##' SHA256SUMS | sha256sum -c -`）。
+- 来源、离线替换用法、以及未纳入的大文件（`sbs20/scanservjs:latest`、`debian:bookworm-slim`、apt 包）说明见 [`vendor/README.md`](vendor/README.md)。
