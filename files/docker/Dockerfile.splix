@@ -10,3 +10,5 @@ RUN make -j2 DISABLE_JBIG=1 && make ppd DISABLE_JBIG=1 && make install DISABLE_J
 FROM cups_hp:v2
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libcupsimage2 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /
+# 通过 Cloudflare Tunnel / 反向代理用公网域名访问时，CUPS 默认对外来 Host 返回 400；放行任意 Host
+RUN printf '\nServerAlias *\n' >> /etc/cups/cupsd.conf

@@ -136,6 +136,9 @@ docker rm -f "$C_PRINT" 2>/dev/null
 docker run -d --name "$C_PRINT" --privileged --device /dev/bus/usb -p 631:631 \
   --restart unless-stopped cups_hp:136a /usr/sbin/cupsd -f
 sleep 8
+# 经反向代理/Cloudflare Tunnel 用公网域名访问时（否则 CUPS 会对外来 Host 返回 400）：
+docker exec "$C_PRINT" sh -c 'grep -q "^ServerAlias" /etc/cups/cupsd.conf || printf "\nServerAlias *\n" >> /etc/cups/cupsd.conf'
+docker restart "$C_PRINT" && sleep 8
 # 取实际 USB URI（serial 每台不同；下面自动解析）
 USB_URI=$(docker exec "$C_PRINT" lpinfo -v | awk '/usb:\/\//{print $2; exit}')
 echo "$USB_URI"
@@ -270,6 +273,8 @@ tail -f /var/log/hp-printer-monitor.log
     - Cloudflare 免费版只代理 443/8443 等 HTTPS 端口，超时 100s、请求体上限 100MB；域名映射到 443，由 cloudflared 转本机 631/8080/8090。
     - `scan.域名 → scanservjs:8080` 适合套 Cloudflare Access（浏览器登录）；`print.域名 → CUPS:631` 的 Windows IPP 客户端无法完成 Access 登录/Service Token 头，若暴露需给 `/printers/<queue>` 保留访问并加 CUPS 强密码（`printer-op-policy=authenticated`）+ WAF 限速；**不要把带 `root/root` 的 `/admin` 管理页裸暴露公网**。
     - Windows 原生扫描仪发现依赖 mDNS，公网域名不能被自动发现；远程扫描用 scanservjs 网页（或 NAPS2 eSCL Manual IP）。更稳的远程访问是 Tailscale/WireGuard VPN。
+    - **CUPS 对外来 Host 默认返回 400**：通过公网域名/反代访问 631 前，在 `cupsd.conf` 中加 `ServerAlias *`（`Dockerfile.splix` 已内建；运行中的容器可用 `docker exec $C_PRINT sh -c 'printf "\nServerAlias *\n" >> /etc/cups/cupsd.conf'` 后 `docker restart $C_PRINT`）。否则域名能连通但 `GET /printers/...` 与 IPP 请求全是 400，Windows 添加会只留下一个“标准 TCP/IP 端口”而没有打印机。
+    - Windows 经域名添加打印机：设置 → 添加设备 → 手动添加 → **按名称选择共享打印机** → 填 `https://<域名>/printers/<队列>`（不要把完整 URL 填进“使用 IP 地址或主机名添加打印机”，那会建成 TCP/IP 端口）。若之前失败留下孤立端口，`Remove-PrinterPort -Name 'https://<域名>/printers/<队列>'` 清掉再试。
 11. **Avahi 静态 TXT**：`TLS=1.2` 会让 Win11 24H2 通过 DNS-SD 添加 IPPS 失败；去掉 TLS 并 `adminurl=http://...` 后可通过“添加设备”直接添加。`pdl=` 不要漏 `image/pwg-raster`。
 12. **磁盘/内存**：根分区要留 ~2GB 给镜像（实测整机 6.7G 根、剩余约 2.4G）；可 `docker image prune -f` 清理 dangling 层。928MB 内存足够（三容器常驻约 50MB）。
 
