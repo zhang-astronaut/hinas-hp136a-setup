@@ -121,6 +121,24 @@ docker exec "$C_PRINT" lpstat -W completed -o | head -3
 - 调试/防刷页经验：对未知格式先直连 `/ipp/print` 发小样并轮询 `job-media-sheets-completed`，>1 立即 `systemctl stop hp-printer-monitor && docker stop -t 1 cups_hp`；有纸时 `printer-is-accepting-jobs=true`，缺纸时 false（`media-empty`），此时提交任务会被拒/等待，勿急着重试。
 - 旧的 PCLm 表属方案（`setup_queue.sh` / `pclm_attrs.txt`）已归档为 `*.legacy.*`，**不要用于 136a**；`splix` 路线同样不要用（§4.2）。
 
+
+### Avahi 主机名/多网卡坑（2026-12-27 晚实测，手机搜不到打印机的原因）
+
+- 现象：安卓“默认打印服务”搜不到打印机；`avahi-browse -rt _ipp._tcp` 显示服务名变成 `HP Laser MFP 136a @ hi3798mv100-3`，`hostname = hi3798mv100-3.local`，解析到 **192.168.31.64（HiNAS 的 wlan0）** 或 **172.17.0.1（docker0）**，而不是 192.168.31.46（eth0）。
+- 原因：HiNAS 上 avahi 发生 host name conflict（journal 有 `Host name conflict, retrying with hi3798mv100-2/-3`），自动改名；且默认多网卡（eth0/wlan0/docker0）会把所有地址都写进 A/AAAA，客户端可能拿到不可达地址（wlan0 的 31.64 在路由器侧不一定可达/安卓解析异常）。
+- 修复（`/etc/avahi/avahi-daemon.conf`，改完 `systemctl restart avahi-daemon`）：
+  ```ini
+  [server]
+  host-name=hinas-cups
+  allow-interfaces=eth0
+  use-ipv4=yes
+  use-ipv6=no
+  ```
+  - 服务文件里的 `%h` 会自动变成新主机名（服务名显示 `... @ hinas-cups`）；`avahi-resolve -n hinas-cups.local` 应只返回 `192.168.31.46`；`avahi-browse -rt _ipp._tcp` 的 `address` 应为 `192.168.31.46`。
+  - **只 allow eth0 后，scanservjs 容器不再经 docker0 的 mDNS 发现设备**；需清 `/var/lib/scanservjs/devices.json` 并重启容器，让它重新发现（实测重新发现为 `escl:http://192.168.31.46:60000`，`scanimage -d "escl:http://192.168.31.46:60000"` 可扫；如果不行就在容器 `/etc/sane.d/airscan.conf` 的 `[devices]` 下手写 `"HP Laser MFP 136a" = http://192.168.31.46:60000/eSCL`）。
+  - 手机端改完需关闭/重开“默认打印服务”或重启手机以清 mDNS 缓存；Windows 侧 `Clear-DnsClientCache` 后 `Resolve-DnsName hinas-cups.local` 应返回 192.168.31.46（另有 eth0 的 IPv6 AAAA，不影响）。
+- 备份：原配置在 `/etc/avahi/avahi-daemon.conf.bak`。
+
 ## 2. 硬件兼容性结论（HP Laser MFP 136a，实测）
 
 | 项目 | 结论 |
